@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cat's Cradle - Interactive Hand Tracking</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.7.0/p5.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background: #000;
+            overflow: hidden;
+            font-family: 'Courier New', monospace;
+        }
+        
+        #container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+        
+        #videoElement {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            opacity: 0.3;
+            transform: scaleX(-1); /* Mirror the video */
+        }
+        
+        #p5Canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 10;
+        }
+        
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #00ffff;
+            font-size: 24px;
+            z-index: 20;
+            text-align: center;
+        }
+        
+        .glow {
+            text-shadow: 0 0 10px #00ffff, 0 0 20px #00ffff, 0 0 30px #00ffff;
+        }
+    </style>
+</head>
+<body>
+    <div id="container">
+        <video id="videoElement" autoplay muted playsinline></video>
+        <div id="loading" class="glow">
+            <div>Initializing Cat's Cradle...</div>
+            <div style="font-size: 14px; margin-top: 10px;">Please allow camera access</div>
+        </div>
+    </div>
+
+    <script>
+        // Global variables
+        let hands;
+        let camera;
+        let videoElement;
+        let handResults = [];
+        let isInitialized = false;
+        
+        // p5.js variables
+        let canvas;
+        let particles = [];
+        
+        // Color palette
+        const colors = {
+            cyan: [0, 255, 255],
+            magenta: [255, 0, 255],
+            yellow: [255, 255, 0],
+            white: [255, 255, 255]
+        };
+        
+        // Particle class for explosion effects
+        class Particle {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.vx = random(-5, 5);
+                this.vy = random(-5, 5);
+                this.life = 255;
+                this.decay = random(3, 8);
+                this.size = random(2, 6);
+                this.color = random([colors.cyan, colors.magenta, colors.yellow]);
+            }
+            
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.life -= this.decay;
+                this.vx *= 0.98;
+                this.vy *= 0.98;
+            }
+            
+            draw() {
+                push();
+                drawingContext.shadowBlur = 15;
+                drawingContext.shadowColor = `rgba(${this.color[0]}, ${this.color[1]}, ${this.color[2]}, ${this.life / 255})`;
+                
+                fill(this.color[0], this.color[1], this.color[2], this.life);
+                noStroke();
+                ellipse(this.x, this.y, this.size);
+                pop();
+            }
+            
+            isDead() {
+                return this.life <= 0;
+            }
+        }
+        
+        function setup() {
+            canvas = createCanvas(windowWidth, windowHeight);
+            canvas.parent('container');
+            canvas.id('p5Canvas');
+            
+            // Initialize MediaPipe
+            initializeMediaPipe();
+        }
+        
+        function draw() {
+            // Dark futuristic background
+            background(5, 5, 15);
+            
+            if (!isInitialized) {
+                return;
+            }
+            
+            // Update and draw particles
+            for (let i = particles.length - 1; i >= 0; i--) {
+                particles[i].update();
+                particles[i].draw();
+                
+                if (particles[i].isDead()) {
+                    particles.splice(i, 1);
+                }
+            }
+            
+            // Draw hand tracking results
+            if (handResults && handResults.length > 0) {
+                drawHands();
+            }
+        }
+        
+        function drawHands() {
+            let leftHand = null;
+            let rightHand = null;
+            
+            // Separate left and right hands
+            handResults.forEach(hand => {
+                if (hand.handedness === 'Left') {
+                    rightHand = hand; // MediaPipe labels are flipped due to mirroring
+                } else {
+                    leftHand = hand;
+                }
+            });
+            
+            // Draw hand landmarks
+            handResults.forEach(hand => {
+                drawHandLandmarks(hand);
+            });
+            
+            // Draw strings between hands if both are detected
+            if (leftHand && rightHand) {
+                drawStrings(leftHand, rightHand);
+                checkFingerTouching(leftHand, rightHand);
+            }
+        }
+        
+        function drawHandLandmarks(hand) {
+            const landmarks = hand.landmarks;
+            
+            // Draw glowing dots on finger joints
+            landmarks.forEach((landmark, index) => {
+                const x = landmark.x * width;
+                const y = landmark.y * height;
+                
+                // Different colors for different finger parts
+                let color;
+                if (index >= 4 && index <= 8) color = colors.cyan;      // Thumb
+                else if (index >= 9 && index <= 12) color = colors.magenta; // Index
+                else if (index >= 13 && index <= 16) color = colors.yellow;  // Middle
+                else if (index >= 17 && index <= 20) color = colors.cyan;    // Ring
+                else color = colors.white; // Palm and pinky
+                
+                push();
+                drawingContext.shadowBlur = 20;
+                drawingContext.shadowColor = `rgb(${color[0]}, ${color[1]}, ${color[2]})`;
+                
+                fill(color[0], color[1], color[2], 200);
+                noStroke();
+                ellipse(x, y, 8);
+                pop();
+            });
+        }
+        
+        function drawStrings(leftHand, rightHand) {
+            const leftTips = getFingerTips(leftHand.landmarks);
+            const rightTips = getFingerTips(rightHand.landmarks);
+            
+            // Draw strings between corresponding fingertips
+            for (let i = 0; i < leftTips.length; i++) {
+                const leftTip = leftTips[i];
+                const rightTip = rightTips[i];
+                
+                const x1 = leftTip.x * width;
+                const y1 = leftTip.y * height;
+                const x2 = rightTip.x * width;
+                const y2 = rightTip.y * height;
+                
+                // Calculate distance for elastic effect
+                const distance = dist(x1, y1, x2, y2);
+                const maxDistance = width * 0.5;
+                const normalizedDistance = constrain(distance / maxDistance, 0, 1);
+                
+                // Color interpolation based on distance
+                const colorMix = lerpColor(
+                    color(colors.cyan[0], colors.cyan[1], colors.cyan[2]),
+                    color(colors.magenta[0], colors.magenta[1], colors.magenta[2]),
+                    normalizedDistance
+                );
+                
+                // Line thickness based on distance (thicker when closer)
+                const thickness = map(normalizedDistance, 0, 1, 8, 2);
+                
+                // Draw glowing string
+                push();
+                drawingContext.shadowBlur = 25;
+                drawingContext.shadowColor = colorMix.toString();
+                
+                stroke(colorMix);
+                strokeWeight(thickness);
+                line(x1, y1, x2, y2);
+                
+                // Add inner glow
+                drawingContext.shadowBlur = 10;
+                stroke(255, 255, 255, 150);
+                strokeWeight(thickness * 0.3);
+                line(x1, y1, x2, y2);
+                pop();
+            }
+        }
+        
+        function getFingerTips(landmarks) {
+            // MediaPipe hand landmark indices for fingertips
+            const tipIndices = [4, 8, 12, 16, 20]; // Thumb, Index, Middle, Ring, Pinky
+            return tipIndices.map(index => landmarks[index]);
+        }
+        
+        function checkFingerTouching(leftHand, rightHand) {
+            const leftTips = getFingerTips(leftHand.landmarks);
+            const rightTips = getFingerTips(rightHand.landmarks);
+            
+            const touchThreshold = 0.05; // Adjust sensitivity
+            
+            for (let i = 0; i < leftTips.length; i++) {
+                for (let j = 0; j < rightTips.length; j++) {
+                    const leftTip = leftTips[i];
+                    const rightTip = rightTips[j];
+                    
+                    const distance = Math.sqrt(
+                        Math.pow(leftTip.x - rightTip.x, 2) + 
+                        Math.pow(leftTip.y - rightTip.y, 2)
+                    );
+                    
+                    if (distance < touchThreshold) {
+                        // Create particle explosion
+                        const x = (leftTip.x + rightTip.x) * 0.5 * width;
+                        const y = (leftTip.y + rightTip.y) * 0.5 * height;
+                        
+                        for (let k = 0; k < 15; k++) {
+                            particles.push(new Particle(x, y));
+                        }
+                    }
+                }
+            }
+        }
+        
+        function initializeMediaPipe() {
+            videoElement = document.getElementById('videoElement');
+            
+            // Initialize MediaPipe Hands
+            hands = new Hands({
+                locateFile: (file) => {
+                    return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+                }
+            });
+            
+            hands.setOptions({
+                maxNumHands: 2,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
+            });
+            
+            hands.onResults(onResults);
+            
+            // Initialize camera
+            camera = new Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({image: videoElement});
+                },
+                width: 1280,
+                height: 720
+            });
+            
+            camera.start().then(() => {
+                document.getElementById('loading').style.display = 'none';
+                isInitialized = true;
+            }).catch((error) => {
+                console.error('Camera initialization failed:', error);
+                document.getElementById('loading').innerHTML = 
+                    '<div class="glow">Camera access denied or unavailable</div>';
+            });
+        }
+        
+        function onResults(results) {
+            handResults = [];
+            
+            if (results.multiHandLandmarks && results.multiHandedness) {
+                for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+                    handResults.push({
+                        landmarks: results.multiHandLandmarks[i],
+                        handedness: results.multiHandedness[i].label
+                    });
+                }
+            }
+        }
+        
+        function windowResized() {
+            resizeCanvas(windowWidth, windowHeight);
+        }
+        
+        // Keyboard controls for debugging
+        function keyPressed() {
+            if (key === 'r' || key === 'R') {
+                // Reset/restart
+                particles = [];
+            }
+        }
+    </script>
+</body>
+</html>
